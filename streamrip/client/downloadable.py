@@ -345,9 +345,58 @@ class TidalDASHDownloadable(TidalDownloadable):
             self.extension = "flac"
         else:
             self.extension = "m4a"
-        # Use a BasicDownloadable for the init segment so the base class
-        # size() and other machinery works correctly
+        # Used for the init segment; size() below accounts for the rest.
         self.downloadable = BasicDownloadable(session, init_url, self.extension, "tidal")
+
+    async def size(self) -> int:
+        """Total size of the init segment plus every media segment.
+
+        The inherited size() HEADs self.url, which here is only the init
+        segment -- a few kB against a track of tens of MB. That made the
+        progress bar jump straight to 100% on the first chunk, showing no
+        progress and no time remaining for the whole download.
+        """
+        if self._size is not None:
+            return self._size
+
+        urls = [self.init_url, *self.segment_urls]
+        # Bounded: firing one request per segment at once gets a large share
+        # of them refused, and a refusal must not be silently counted as zero
+        # -- that is what made the total come out at half the real size.
+        sem = asyncio.Semaphore(8)
+
+        async def content_length(url: str) -> int | None:
+            async with sem:
+                try:
+                    async with self.session.head(url) as resp:
+                        resp.raise_for_status()
+                        return int(resp.headers.get("Content-Length", 0))
+                except Exception:
+                    return None
+
+        sizes = await asyncio.gather(*(content_length(u) for u in urls))
+
+        known = [s for s in sizes if s]
+        if not known:
+            # No usable answer: fall back to the init segment alone rather
+            # than claiming a total we cannot support.
+            self._size = await super().size()
+            return self._size
+
+        # Segments are near-uniform, so stand in for any that did not answer
+        # instead of dropping them and under-reporting the total.
+        average = sum(known) // len(known)
+        missing = len(sizes) - len(known)
+        if missing:
+            logger.debug(
+                "DASH size: %d/%d segments did not report a length, "
+                "estimating them at %d bytes each",
+                missing,
+                len(sizes),
+                average,
+            )
+        self._size = sum(known) + missing * average
+        return self._size
 
     async def _download(self, path: str, callback):
         # Download all segments into a temporary .mp4 file first
