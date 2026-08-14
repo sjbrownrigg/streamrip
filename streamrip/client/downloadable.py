@@ -37,20 +37,58 @@ def generate_temp_path(url: str):
     )
 
 
-async def fast_async_download(path, url, headers, callback):
+def _part_path(path: str, expected_size: int | None) -> str:
+    """Where an in-progress download is written before it is complete.
+
+    The expected total is part of the name so a leftover from a *different*
+    download -- most often the same track at another quality -- is never
+    resumed into. Appending new bytes onto unrelated old ones produces a file
+    of exactly the right length whose contents are garbage, which is the worst
+    kind of corruption because nothing downstream notices it.
+
+    Same track, same quality keeps the same name, so resuming an interrupted
+    download still works, within a session and across restarts.
+    """
+    return f"{path}.{expected_size if expected_size else 'unknown'}.part"
+
+
+def _clear_stale_parts(path: str, keep: str) -> None:
+    """Remove in-progress files for this track other than the one in use."""
+    directory, name = os.path.split(path)
+    for entry in os.listdir(directory or "."):
+        candidate = os.path.join(directory, entry)
+        if (
+            entry.startswith(f"{name}.")
+            and entry.endswith(".part")
+            and candidate != keep
+        ):
+            try:
+                os.remove(candidate)
+                logger.debug("Removed stale partial download %s", candidate)
+            except OSError:
+                pass
+
+
+async def fast_async_download(path, url, headers, callback, expected_size=None):
     """Synchronous download with yield for every 1MB read.
 
     Using aiofiles/aiohttp resulted in a yield to the event loop for every 1KB,
     which made file downloads CPU-bound. This resulted in a ~10MB max total download
     speed. This fixes the issue by only yielding to the event loop for every 1MB read.
 
-    Supports resuming interrupted downloads via the Range header.
+    Supports resuming interrupted downloads via the Range header. Bytes go to a
+    ".part" file and are moved into place only once the download completes, so
+    an interrupted download never leaves something that looks like a finished
+    track sitting in the library.
     """
     chunk_size: int = 2**17  # 131 KB
     counter = 0
     yield_every = 8  # 1 MB
 
-    resume_pos = os.path.getsize(path) if os.path.exists(path) else 0
+    part = _part_path(path, expected_size)
+    _clear_stale_parts(path, keep=part)
+
+    resume_pos = os.path.getsize(part) if os.path.exists(part) else 0
     req_headers = dict(headers)
     if resume_pos > 0:
         req_headers["Range"] = f"bytes={resume_pos}-"
@@ -61,8 +99,9 @@ async def fast_async_download(path, url, headers, callback):
         allow_redirects=True,
         stream=True,
     ) as resp:
-        # 416 = Range Not Satisfiable → file already complete
+        # 416 = Range Not Satisfiable → the part file is already complete
         if resume_pos > 0 and resp.status_code == 416:
+            os.replace(part, path)
             return
         resp.raise_for_status()
         # Only append if the server honored our Range request (206). If it
@@ -72,13 +111,23 @@ async def fast_async_download(path, url, headers, callback):
             open_mode = "ab"
         else:
             open_mode = "wb"
-        with open(path, open_mode) as file:  # noqa: ASYNC101
+        with open(part, open_mode) as file:  # noqa: ASYNC101
             for chunk in resp.iter_content(chunk_size=chunk_size):
                 file.write(chunk)
                 callback(len(chunk))
                 if counter % yield_every == 0:
                     await asyncio.sleep(0)
                 counter += 1
+
+    written = os.path.getsize(part)
+    if expected_size and written != expected_size:
+        # Leave the part file alone: it is still a valid base for the next
+        # resume, and the caller treats this as a failed download.
+        raise NonStreamableError(
+            f"Incomplete download: got {written} of {expected_size} bytes"
+        )
+
+    os.replace(part, path)
 
 
 @dataclass(slots=True)
@@ -132,7 +181,12 @@ class BasicDownloadable(Downloadable):
         self.source: str = source or "Unknown"
 
     async def _download(self, path: str, callback):
-        await fast_async_download(path, self.url, self.session.headers, callback)
+        # size() is already called by the caller to set up the progress bar, so
+        # this is normally cached rather than an extra request.
+        await fast_async_download(
+            path, self.url, self.session.headers, callback,
+            expected_size=await self.size(),
+        )
 
 
 class DeezerDownloadable(Downloadable):
