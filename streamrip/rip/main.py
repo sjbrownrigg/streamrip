@@ -9,6 +9,7 @@ from .. import db
 from ..client import Client, DeezerClient, QobuzClient, SoundcloudClient, TidalClient
 from ..config import Config
 from ..console import console
+from rich.prompt import Confirm
 from ..media import (
     Media,
     Pending,
@@ -148,6 +149,21 @@ class Main:
                 with console.status(f"[cyan]Logging into {source}", spinner="dots"):
                     # Log into client using credentials from config
                     await client.login()
+
+            if source == "tidal" and not getattr(client, "lossless_ok", True):
+                # Without the second client, releases that have no hi-res
+                # master come back as AAC. Say so and offer to fix it, rather
+                # than silently downloading a worse copy than the user asked
+                # for -- especially since the file still ends up named .m4a
+                # in a folder alongside FLAC.
+                console.print(
+                    "[yellow]The Tidal lossless login has expired. Releases "
+                    "without a hi-res master will download as AAC 320 instead "
+                    "of FLAC."
+                )
+                if Confirm.ask("Re-authorise the lossless client now?"):
+                    await prompter.prompt_and_login_lossless()
+                    client.lossless_ok = await client.lossless_token_valid()
 
         assert client.logged_in
         return client

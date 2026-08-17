@@ -89,6 +89,16 @@ class TidalClient(Client):
         else:
             await self._login_by_access_token(c.access_token, c.user_id)
 
+        # Refresh the second client's token too, so LOSSLESS-only releases do
+        # not quietly start coming back as AAC when it lapses.
+        self.lossless_ok = await self.lossless_token_valid()
+        if not self.lossless_ok and c.lossless_access_token:
+            logger.warning(
+                "Tidal lossless token has expired and could not be refreshed. "
+                "Releases without a hi-res master will download as AAC until "
+                "you run `rip config --tidal` again."
+            )
+
         self.logged_in = True
 
     async def get_metadata(self, item_id: str, media_type: str) -> dict:
@@ -192,7 +202,7 @@ class TidalClient(Client):
         )
         logger.debug(resp)
 
-        if self._is_lossy(resp) and self.config.lossless_access_token:
+        if self._is_lossy(resp) and getattr(self, "lossless_ok", False):
             # The hi-res client returns AAC for releases with no hi-res master,
             # even when LOSSLESS is requested. The other client serves those as
             # FLAC, so ask it before settling for a lossy stream.
@@ -433,6 +443,85 @@ class TidalClient(Client):
         c.access_token = resp["access_token"]
         c.token_expiry = resp["expires_in"] + time.time()
         self._update_authorization_from_config()
+
+    async def lossless_token_valid(self) -> bool:
+        """Whether the second client's token can be used, refreshing if needed.
+
+        Returns False when there is no token, or when it has expired and could
+        not be refreshed -- in which case LOSSLESS-only releases will come back
+        as AAC until the user authorises again.
+        """
+        c = self.config
+        if not c.lossless_access_token:
+            return False
+
+        try:
+            expiry = float(c.lossless_token_expiry)
+        except (TypeError, ValueError):
+            expiry = 0.0  # unknown: treat as due for refresh
+
+        if expiry - time.time() > 3600:
+            return True
+
+        if not c.lossless_refresh_token:
+            return False
+
+        try:
+            await self._refresh_lossless_token()
+            return True
+        except Exception as e:
+            logger.warning("Could not refresh the Tidal lossless token: %s", e)
+            return False
+
+    async def _refresh_lossless_token(self):
+        """Refresh the second client's token, using that client's credentials.
+
+        A refresh token is bound to the client it was issued to, so this cannot
+        share _refresh_access_token().
+        """
+        if not hasattr(self, "session"):
+            self.session = await self.get_session()
+
+        data = {
+            "client_id": LOSSLESS_CLIENT_ID,
+            "refresh_token": self.config.lossless_refresh_token,
+            "grant_type": "refresh_token",
+            "scope": "r_usr+w_usr+w_sub",
+        }
+        # The session already carries the primary client's Authorization
+        # header by this point, and aiohttp refuses to combine that with an
+        # auth= argument, so send Basic credentials as an explicit header that
+        # overrides it for this one request.
+        basic = base64.b64encode(
+            f"{LOSSLESS_CLIENT_ID}:{LOSSLESS_CLIENT_SECRET}".encode()
+        ).decode()
+        async with self.rate_limiter:
+            async with self.session.post(
+                f"{AUTH_URL}/token",
+                data=data,
+                headers={"Authorization": f"Basic {basic}"},
+            ) as r:
+                resp = await r.json()
+
+        if resp.get("status", 200) != 200:
+            raise Exception(f"Lossless token refresh failed: {resp}")
+
+        c = self.config
+        c.lossless_access_token = resp["access_token"]
+        c.lossless_token_expiry = str(resp["expires_in"] + time.time())
+
+        # Persist it, so a later run reuses the token instead of refreshing
+        # again on every invocation.
+        try:
+            cf = self.global_config.file.tidal
+            cf.lossless_access_token = c.lossless_access_token
+            cf.lossless_refresh_token = c.lossless_refresh_token
+            cf.lossless_token_expiry = c.lossless_token_expiry
+            self.global_config.file.set_modified()
+        except AttributeError:  # pragma: no cover - config without a file
+            pass
+
+        logger.debug("Refreshed the Tidal lossless token")
 
     async def _get_device_code(self, client_id=None) -> tuple[str, str, int]:
         """Get the device code that will be used to log in on the browser.
