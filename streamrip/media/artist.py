@@ -74,8 +74,20 @@ class Artist(Media):
 
         # Sources return the discography in their own order, which is not
         # useful for picking through 80-odd releases.
+        sort_by = self.sort_by
+        if sort_by not in ("type", "date"):
+            # A missing key is covered by the dataclass default; this is a
+            # value that is present but not one we understand. Say so rather
+            # than silently picking an order the user did not ask for.
+            logger.warning(
+                "Unknown cli.artist_album_sort %r, using 'type'. "
+                "Valid values are 'type' and 'date'.",
+                sort_by,
+            )
+            sort_by = "type"
+
         order = list(range(len(self.summaries)))
-        if self.sort_by == "type":
+        if sort_by == "type":
             # Unknown ranks with albums, so a source that does not report the
             # type (Qobuz) just sorts chronologically rather than pretending.
             rank = {"album": 0, "": 0, "ep": 1, "single": 2}
