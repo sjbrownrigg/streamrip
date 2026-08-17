@@ -128,6 +128,16 @@ class Playlist(Media):
                 await track.rip()
             except Exception as e:
                 logger.error(f"Error downloading track: {e}")
+                # Record it. PendingTrack.resolve() logs the failures it
+                # handles itself, but anything else -- a 502 from the API, a
+                # transport error, a JSON decode failure -- propagates to here,
+                # where it used to be logged and dropped. That left no trace
+                # anywhere: no file, no downloads.db row, and nothing for
+                # `rip repair` to retry.
+                item_id = getattr(item, "id", None)
+                client = getattr(item, "client", None)
+                if item_id is not None and client is not None:
+                    self.db.set_failed(client.source, "track", str(item_id))
 
         batches = self.batch(
             [_resolve_download(track) for track in self.tracks],
