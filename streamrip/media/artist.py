@@ -98,9 +98,11 @@ class Artist(Media):
             # unparseable goes last rather than landing in the middle.
             date_key = date if date[:4].isdigit() else "9999"
             # Title and quality break ties, so two editions of the same
-            # release always sit together and the list is the same every run
-            # instead of following whatever order the source happened to give.
-            tail = (date_key, s.name.lower(), s.quality)
+            # release always sit together. The id is a last resort that never
+            # ties, because sources do list the same release twice with every
+            # visible field identical -- without it those two could swap
+            # places between runs.
+            tail = (date_key, s.name.lower(), s.quality, str(s.id))
             return (rank.get(s.release_type, 0), *tail) if sort_by == "type" else tail
 
         order = sorted(range(len(self.summaries)), key=sort_key)
