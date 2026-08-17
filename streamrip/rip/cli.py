@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 from functools import wraps
 from typing import Any
@@ -27,7 +28,39 @@ from .prompter import get_prompter
 def coro(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
-        return asyncio.run(f(*args, **kwargs))
+        async def run():
+            # Ctrl-C used to be ignored until whatever was in flight finished,
+            # so people force-killed it -- which skips the cleanup in
+            # Main.__aexit__ and strews __artwork directories through the
+            # library. Cancel the task instead, so the `async with Main(...)`
+            # blocks unwind normally and clean up after themselves.
+            task = asyncio.current_task()
+            loop = asyncio.get_running_loop()
+
+            def stop():
+                console.print(
+                    "\n[yellow]Stopping after the current downloads finish... "
+                    "(Ctrl-C again to force)"
+                )
+                if task is not None:
+                    task.cancel()
+
+            try:
+                loop.add_signal_handler(signal.SIGINT, stop)
+            except (NotImplementedError, RuntimeError):
+                # Windows, or no running loop to attach to; fall back to the
+                # default KeyboardInterrupt behaviour.
+                pass
+
+            return await f(*args, **kwargs)
+
+        try:
+            return asyncio.run(run())
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            console.print("[green]Stopped. Partly-downloaded tracks were left")
+            console.print(
+                "[green]resumable -- re-run the same command to continue."
+            )
 
     return wrapper
 
@@ -597,7 +630,12 @@ async def latest_streamrip_version(verify_ssl: bool = True) -> tuple[str, str | 
             "https://api.github.com/repos/nathom/streamrip/releases/latest"
         ) as resp:
             json = await resp.json()
-        notes = json["body"]
+        # GitHub does not always return a release body -- rate limiting gives
+        # back an error object instead, and a release can simply have no notes.
+        # This runs as a detached task, so raising here surfaced as an ugly
+        # "Task exception was never retrieved" traceback rather than anything
+        # actionable, and a version check must never be able to do that.
+        notes = json.get("body") if isinstance(json, dict) else None
     return version, notes
 
 
