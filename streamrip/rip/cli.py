@@ -21,6 +21,7 @@ from .. import __version__, db
 from ..config import DEFAULT_CONFIG_PATH, Config, OutdatedConfigError, set_user_defaults
 from ..console import console
 from ..utils.ssl_utils import get_aiohttp_connector_kwargs
+from ..media.artist import Artist
 from .main import Main
 from .prompter import get_prompter
 
@@ -200,12 +201,20 @@ def rip(
 
 @rip.command()
 @click.argument("urls", nargs=-1, required=True)
+@click.option(
+    "--no-confirm",
+    is_flag=True,
+    help="For artist urls, take every album instead of asking which ones.",
+)
 @click.pass_context
 @coro
-async def url(ctx, urls):
+async def url(ctx, urls, no_confirm):
     """Download content from URLs."""
     if ctx.obj["config"] is None:
         return
+
+    if no_confirm:
+        Artist.confirm_selection = False
 
     try:
         with ctx.obj["config"] as cfg:

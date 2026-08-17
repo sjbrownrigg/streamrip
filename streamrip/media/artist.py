@@ -1,14 +1,18 @@
 import asyncio
+import dataclasses
 import logging
 import re
+import sys
 from dataclasses import dataclass
+from typing import ClassVar
 
 from ..client import Client
 from ..config import Config, QobuzDiscographyFilterConfig
 from ..console import console
+from rich.prompt import Prompt
 from ..db import Database
 from ..exceptions import NonStreamableError
-from ..metadata import ArtistMetadata
+from ..metadata.artist import AlbumSummary, ArtistMetadata
 from .album import Album, PendingAlbum
 from .media import Media, Pending
 
@@ -28,11 +32,17 @@ class Artist(Media):
     albums: list[PendingAlbum]
     client: Client
     config: Config
+    summaries: list[AlbumSummary] = dataclasses.field(default_factory=list)
+
+    # Set to False by `rip url --no-confirm` for unattended runs.
+    confirm_selection: ClassVar[bool] = True
 
     async def preprocess(self):
         pass
 
     async def download(self):
+        if not self._select_albums():
+            return
         filter_conf = self.config.session.qobuz_filters
         if filter_conf.repeats:
             console.log(
@@ -41,6 +51,69 @@ class Artist(Media):
             await self._resolve_then_download(filter_conf)
         else:
             await self._download_async(filter_conf)
+
+    def _select_albums(self) -> bool:
+        """Let the user pick from the discography before anything downloads.
+
+        Artist search is unreliable on both Qobuz and Tidal, so an artist url
+        can easily be the wrong person entirely, and even the right one brings
+        a lot nobody asked for. Returns False if the user picked nothing.
+        """
+        if not (
+            self.confirm_selection
+            and self.summaries
+            and len(self.albums) > 1
+            and sys.stdin.isatty()
+        ):
+            return True
+
+        console.print(f"\n[bold]{self.name}[/bold] - {len(self.summaries)} releases:\n")
+        for i, s in enumerate(self.summaries, 1):
+            year = s.year or "----"
+            tracks = f"{s.tracks} trk" if s.tracks else ""
+            console.print(
+                f"  [cyan]{i:>3}[/cyan]  {year}  {s.title[:52]:<52} "
+                f"[dim]{tracks:>7}  {s.quality}[/dim]"
+            )
+
+        console.print(
+            "\n[dim]all, none, or a selection like 1,4,7-9[/dim]"
+        )
+        chosen = self._parse_selection(
+            Prompt.ask("Download", default="all"), len(self.summaries)
+        )
+
+        if not chosen:
+            console.print("[green]Nothing selected.")
+            return False
+        if len(chosen) < len(self.albums):
+            keep = {self.summaries[i - 1].id for i in chosen}
+            self.albums = [a for a in self.albums if str(a.id) in keep]
+            console.print(f"[green]Downloading {len(self.albums)} release(s).\n")
+        return True
+
+    @staticmethod
+    def _parse_selection(raw: str, total: int) -> set[int]:
+        """Turn "all" / "none" / "1,4,7-9" into a set of 1-based indices."""
+        raw = raw.strip().lower()
+        if raw in ("", "all", "a", "*"):
+            return set(range(1, total + 1))
+        if raw in ("none", "n", "q"):
+            return set()
+
+        chosen: set[int] = set()
+        for part in raw.replace(" ", ",").split(","):
+            if not part:
+                continue
+            try:
+                if "-" in part:
+                    lo, hi = part.split("-", 1)
+                    chosen.update(range(int(lo), int(hi) + 1))
+                else:
+                    chosen.add(int(part))
+            except ValueError:
+                console.print(f"[yellow]Ignoring '{part}'")
+        return {i for i in chosen if 1 <= i <= total}
 
     async def postprocess(self):
         pass
@@ -205,4 +278,4 @@ class PendingArtist(Pending):
             PendingAlbum(album_id, self.client, self.config, self.db)
             for album_id in meta.album_ids()
         ]
-        return Artist(meta.name, albums, self.client, self.config)
+        return Artist(meta.name, albums, self.client, self.config, meta.summaries)
