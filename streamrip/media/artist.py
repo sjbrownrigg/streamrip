@@ -86,19 +86,24 @@ class Artist(Media):
             )
             sort_by = "type"
 
-        order = list(range(len(self.summaries)))
-        if sort_by == "type":
-            # Unknown ranks with albums, so a source that does not report the
-            # type (Qobuz) just sorts chronologically rather than pretending.
-            rank = {"album": 0, "": 0, "ep": 1, "single": 2}
-            order.sort(
-                key=lambda i: (
-                    rank.get(self.summaries[i].release_type, 0),
-                    self.summaries[i].date_released or "",
-                )
-            )
-        else:
-            order.sort(key=lambda i: self.summaries[i].date_released or "")
+        # Unknown type ranks with albums, so a source that does not report one
+        # (Qobuz) just sorts chronologically rather than pretending.
+        rank = {"album": 0, "": 0, "ep": 1, "single": 2}
+
+        def sort_key(i: int):
+            s = self.summaries[i]
+            date = s.date_released or ""
+            # Dates arrive as ISO strings, which sort correctly as text, but
+            # can also be a bare year or the literal "Unknown". Anything
+            # unparseable goes last rather than landing in the middle.
+            date_key = date if date[:4].isdigit() else "9999"
+            # Title and quality break ties, so two editions of the same
+            # release always sit together and the list is the same every run
+            # instead of following whatever order the source happened to give.
+            tail = (date_key, s.name.lower(), s.quality)
+            return (rank.get(s.release_type, 0), *tail) if sort_by == "type" else tail
+
+        order = sorted(range(len(self.summaries)), key=sort_key)
 
         # The artist is the same on every row here, so show what actually
         # distinguishes releases: year, size, quality and kind.
