@@ -54,6 +54,13 @@ class TidalConfig:
     quality: int
     # This will download videos included in Video Albums.
     download_videos: bool
+    # Tidal issues tokens per client, and no single client is served both
+    # hi-res and plain lossless, so a second login is kept for the client that
+    # can fetch LOSSLESS releases as FLAC. Filled in by `rip config --tidal`.
+    # Defaulted so configs written before this existed still load.
+    lossless_access_token: str = ""
+    lossless_refresh_token: str = ""
+    lossless_token_expiry: str = ""
 
 
 @dataclass(slots=True)

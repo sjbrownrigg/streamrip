@@ -53,6 +53,11 @@ refresh_token = ""
 # time. If you haven't used streamrip in more than a week, you may have to log
 # in again using `rip config --tidal`
 token_expiry = ""
+# Second login, for the Tidal client that serves plain LOSSLESS releases as
+# FLAC. Without it those releases fall back to AAC. Set by `rip config --tidal`.
+lossless_access_token = ""
+lossless_refresh_token = ""
+lossless_token_expiry = ""
 
 [deezer]
 # 0, 1, or 2

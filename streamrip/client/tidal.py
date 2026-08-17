@@ -18,11 +18,34 @@ logger = logging.getLogger("streamrip")
 BASE = "https://api.tidalhifi.com/v1"
 AUTH_URL = "https://auth.tidal.com/v1/oauth2"
 
-CLIENT_ID = base64.b64decode("ZlgySnhkbW50WldLMGl4VA==").decode("iso-8859-1")
-CLIENT_SECRET = base64.b64decode(
+# Tidal grants different entitlements to different official clients, and no
+# single one of these gets everything:
+#
+#   HIRES    - serves HI_RES_LOSSLESS over an MPEG-DASH manifest (24-bit FLAC),
+#              but downgrades plain LOSSLESS releases to AAC 320.
+#   LOSSLESS - serves LOSSLESS as FLAC over a BTS manifest (16-bit/44.1kHz),
+#              but is never offered hi-res at all.
+#
+# So a track is fetched with whichever client can actually give it its best
+# available quality; see get_downloadable(). Tokens are issued per client, so
+# each needs its own login.
+HIRES_CLIENT_ID = base64.b64decode("ZlgySnhkbW50WldLMGl4VA==").decode("iso-8859-1")
+HIRES_CLIENT_SECRET = base64.b64decode(
     "MU5tNUFmREFqeHJnSkZKYktOV0xlQXlLR1ZHbUlOdVhQUExIVlhBdnhBZz0=",
 ).decode("iso-8859-1")
+LOSSLESS_CLIENT_ID = base64.b64decode("NE4zbjZRMXg5NUxMNUs3cA==").decode("iso-8859-1")
+LOSSLESS_CLIENT_SECRET = base64.b64decode(
+    "b0tPWGZKVzM3MWNYNnhhWjBQeWhnR05CZE5MbEJaZDRBS0tZb3VnTWppaz0=",
+).decode("iso-8859-1")
+
+# The hi-res client stays the default for metadata and for the primary login,
+# so existing configs and code paths are unaffected.
+CLIENT_ID = HIRES_CLIENT_ID
+CLIENT_SECRET = HIRES_CLIENT_SECRET
 AUTH = aiohttp.BasicAuth(login=CLIENT_ID, password=CLIENT_SECRET)
+LOSSLESS_AUTH = aiohttp.BasicAuth(
+    login=LOSSLESS_CLIENT_ID, password=LOSSLESS_CLIENT_SECRET
+)
 STREAM_URL_REGEX = re.compile(
     r"#EXT-X-STREAM-INF:BANDWIDTH=\d+,AVERAGE-BANDWIDTH=\d+,CODECS=\"(?!jpeg)[^\"]+\",RESOLUTION=\d+x\d+\n(.+)"
 )
@@ -168,6 +191,25 @@ class TidalClient(Client):
             f"tracks/{track_id}/playbackinfopostpaywall", params
         )
         logger.debug(resp)
+
+        if self._is_lossy(resp) and self.config.lossless_access_token:
+            # The hi-res client returns AAC for releases with no hi-res master,
+            # even when LOSSLESS is requested. The other client serves those as
+            # FLAC, so ask it before settling for a lossy stream.
+            alt = await self._api_request(
+                f"tracks/{track_id}/playbackinfopostpaywall",
+                params,
+                headers={
+                    "authorization": f"Bearer {self.config.lossless_access_token}"
+                },
+            )
+            if not self._is_lossy(alt):
+                logger.debug(
+                    "Track %s is lossy on the hi-res client; using the lossless "
+                    "client instead",
+                    track_id,
+                )
+                resp = alt
         try:
             manifest = json.loads(base64.b64decode(resp["manifest"]).decode("utf-8"))
         except KeyError:
@@ -192,6 +234,21 @@ class TidalClient(Client):
             encryption_key=enc_key,
             restrictions=manifest.get("restrictions"),
         )
+
+    @staticmethod
+    def _is_lossy(resp: dict) -> bool:
+        """Whether a playbackinfo response would give us a lossy stream.
+
+        A DASH manifest is always FLAC. A BTS manifest can be either, so the
+        codec inside it decides.
+        """
+        if resp.get("manifestMimeType") == "application/dash+xml":
+            return False
+        try:
+            manifest = json.loads(base64.b64decode(resp["manifest"]).decode("utf-8"))
+        except (KeyError, JSONDecodeError, ValueError):
+            return False
+        return "flac" not in str(manifest.get("codecs", "")).lower()
 
     async def _get_downloadable_from_dash(self, track_id: str, resp: dict):
         import xml.etree.ElementTree as ET
@@ -325,19 +382,21 @@ class TidalClient(Client):
             {"authorization": f"Bearer {self.config.access_token}"},
         )
 
-    async def _get_auth_status(self, device_code) -> tuple[int, dict[str, int | str]]:
+    async def _get_auth_status(
+        self, device_code, client_id=None, auth=None
+    ) -> tuple[int, dict[str, int | str]]:
         """Check if the user has logged in inside the browser.
 
         returns (status, authentication info)
         """
         data = {
-            "client_id": CLIENT_ID,
+            "client_id": client_id or CLIENT_ID,
             "device_code": device_code,
             "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
             "scope": "r_usr+w_usr+w_sub",
         }
         logger.debug("Checking with %s", data)
-        resp = await self._api_post(f"{AUTH_URL}/token", data, AUTH)
+        resp = await self._api_post(f"{AUTH_URL}/token", data, auth or AUTH)
 
         if "status" in resp and resp["status"] != 200:
             if resp["status"] == 400 and resp["sub_status"] == 1002:
@@ -375,7 +434,7 @@ class TidalClient(Client):
         c.token_expiry = resp["expires_in"] + time.time()
         self._update_authorization_from_config()
 
-    async def _get_device_code(self) -> tuple[str, str, int]:
+    async def _get_device_code(self, client_id=None) -> tuple[str, str, int]:
         """Get the device code that will be used to log in on the browser.
 
         Returns (device_code, verification_uri, seconds_until_expiry). Tidal
@@ -386,7 +445,7 @@ class TidalClient(Client):
             self.session = await self.get_session()
 
         data = {
-            "client_id": CLIENT_ID,
+            "client_id": client_id or CLIENT_ID,
             "scope": "r_usr+w_usr+w_sub",
         }
         resp = await self._api_post(f"{AUTH_URL}/device_authorization", data)
@@ -413,12 +472,16 @@ class TidalClient(Client):
             async with self.session.post(url, data=data, auth=auth) as resp:
                 return await resp.json()
 
-    async def _api_request(self, path: str, params=None, base: str = BASE) -> dict:
+    async def _api_request(
+        self, path: str, params=None, base: str = BASE, headers=None
+    ) -> dict:
         """Handle Tidal API requests.
 
         :param path:
         :type path: str
         :param params:
+        :param headers: override the session's auth for this request only, used
+            to ask as the other Tidal client.
         :rtype: dict
         """
         if params is None:
@@ -428,7 +491,9 @@ class TidalClient(Client):
         params["limit"] = 100
 
         async with self.rate_limiter:
-            async with self.session.get(f"{base}/{path}", params=params) as resp:
+            async with self.session.get(
+                f"{base}/{path}", params=params, headers=headers
+            ) as resp:
                 if resp.status == 404:
                     # Logged at debug, not warning: some callers ask for
                     # optional things (lyrics) where a 404 is the normal

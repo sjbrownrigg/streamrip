@@ -298,9 +298,18 @@ async def config(ctx, tidal):
             # user take as long as they need rather than failing under them.
             # Ctrl-C is handled by click, which aborts the whole command.
             prompter.timeout_s = None
+            console.print("[cyan]Step 1 of 2: hi-res client (24-bit releases)")
             await prompter.prompt_and_login()
             prompter.save()
-            console.print("[green]Successfully logged into Tidal")
+            console.print("[green]Hi-res client authorised.\n")
+            # Tidal serves no single client both hi-res and plain lossless, so
+            # the second authorisation is what stops LOSSLESS-only releases
+            # falling back to AAC. Same account, like a second device.
+            console.print(
+                "[cyan]Step 2 of 2: lossless client (releases with no hi-res master)"
+            )
+            await prompter.prompt_and_login_lossless()
+            console.print("[green]Successfully logged into Tidal (both clients)")
 
 
 @config.command("open")

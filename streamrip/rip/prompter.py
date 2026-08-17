@@ -166,7 +166,60 @@ class TidalPrompter(CredentialPrompter):
         cf.access_token = c.access_token
         cf.refresh_token = c.refresh_token
         cf.token_expiry = c.token_expiry
+        cf.lossless_access_token = c.lossless_access_token
+        cf.lossless_refresh_token = c.lossless_refresh_token
+        cf.lossless_token_expiry = c.lossless_token_expiry
         self.config.file.set_modified()
+
+    async def prompt_and_login_lossless(self):
+        """Authorise the second Tidal client, the one served plain LOSSLESS.
+
+        Tidal issues tokens per client and no single client is given both
+        hi-res and plain lossless, so this is a separate authorisation of the
+        same account -- like signing in on a second device.
+        """
+        from ..client.tidal import LOSSLESS_AUTH, LOSSLESS_CLIENT_ID
+
+        info = await self._device_login(LOSSLESS_CLIENT_ID, LOSSLESS_AUTH)
+        c = self.config.session.tidal
+        c.lossless_access_token = info["access_token"]
+        c.lossless_refresh_token = info["refresh_token"]
+        c.lossless_token_expiry = info["token_expiry"]
+        self.save()
+
+    async def _device_login(self, client_id, auth) -> dict:
+        """Run the device-authorisation flow for one client, and return its
+        tokens. Shared by both logins."""
+        start = time.time()
+        while True:
+            device_code, uri, expires_in = await self.client._get_device_code(client_id)
+            console.print(
+                f"Go to [blue underline]https://{uri}[/blue underline] to log into Tidal.",
+            )
+            if self.timeout_s is None:
+                console.print(
+                    "[dim]Waiting for you to authorize -- press Ctrl-C to cancel.",
+                )
+            launch(f"https://{uri}")
+
+            code_deadline = time.time() + max(expires_in - 10, 10)
+            while time.time() < code_deadline:
+                if self._timed_out(start):
+                    raise AuthenticationError("Timed out waiting for Tidal login.")
+                status, resp = await self.client._get_auth_status(
+                    device_code, client_id, auth
+                )
+                if status == 0:
+                    return resp  # type: ignore
+                if status != 2:
+                    raise AuthenticationError(
+                        "Tidal login failed -- the request may have been denied.",
+                    )
+                await asyncio.sleep(4)
+
+            if self._timed_out(start):
+                raise AuthenticationError("Timed out waiting for Tidal login.")
+            console.print("[yellow]That link expired. Getting a new one...")
 
 
 class DeezerPrompter(CredentialPrompter):
