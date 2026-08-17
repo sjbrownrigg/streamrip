@@ -115,6 +115,10 @@ class AlbumSummary(Summary):
     artist: str
     num_tracks: str
     date_released: str | None
+    # Best quality the source lists for this release, where it says. Tidal
+    # routinely lists the same album twice, once lossless and once hi-res,
+    # which is otherwise impossible to tell apart in a list.
+    quality: str = ""
 
     def media_type(self):
         return "album"
@@ -123,7 +127,11 @@ class AlbumSummary(Summary):
         return f"{clean(self.name)} by {clean(self.artist)}"
 
     def preview(self) -> str:
-        return f"Date released:\n{self.date_released}\n\n{self.num_tracks} Tracks\n\nID: {self.id}"
+        quality = f"\n\n{self.quality}" if self.quality else ""
+        return (
+            f"Date released:\n{self.date_released}\n\n"
+            f"{self.num_tracks} Tracks{quality}\n\nID: {self.id}"
+        )
 
     @classmethod
     def from_item(cls, item: dict):
@@ -158,7 +166,17 @@ class AlbumSummary(Summary):
             or item.get("year")
             or "Unknown"
         )
-        return cls(id, name, artist, str(num_tracks), date_released)
+        tags = (item.get("mediaMetadata") or {}).get("tags") or []
+        if "HIRES_LOSSLESS" in tags:
+            quality = "hi-res"
+        elif tags:
+            quality = "lossless"
+        elif item.get("maximum_bit_depth") and item.get("maximum_sampling_rate"):
+            quality = f"{item['maximum_bit_depth']}bit/{item['maximum_sampling_rate']}kHz"
+        else:
+            quality = ""
+
+        return cls(id, name, artist, str(num_tracks), date_released, quality)
 
 
 @dataclass(slots=True)
