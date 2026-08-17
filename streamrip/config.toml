@@ -195,6 +195,11 @@ text_output = true
 progress_bars = true
 # The maximum number of search results to show in the interactive menu
 max_search_results = 100
+# How to order the album list shown for an artist url. "type" puts albums
+# first, then EPs, then singles, each oldest first; "date" is one
+# chronological list. Sources that do not report a release type behave the
+# same either way. Override for one run with `rip url --sort`.
+artist_album_sort = "type"
 
 [misc]
 # Metadata to identify this config file. Do not change.

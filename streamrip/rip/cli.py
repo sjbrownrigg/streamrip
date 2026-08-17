@@ -206,9 +206,16 @@ def rip(
     is_flag=True,
     help="For artist urls, take every album instead of asking which ones.",
 )
+@click.option(
+    "--sort",
+    "sort_by",
+    type=click.Choice(["type", "date"]),
+    default=None,
+    help="Order the artist album list. Overrides cli.artist_album_sort.",
+)
 @click.pass_context
 @coro
-async def url(ctx, urls, no_confirm):
+async def url(ctx, urls, no_confirm, sort_by):
     """Download content from URLs."""
     if ctx.obj["config"] is None:
         return
@@ -219,6 +226,8 @@ async def url(ctx, urls, no_confirm):
     try:
         with ctx.obj["config"] as cfg:
             cfg: Config
+            # The flag wins for this run; otherwise take the configured order.
+            Artist.sort_by = sort_by or cfg.session.cli.artist_album_sort
             updates = cfg.session.misc.check_for_updates
             if updates:
                 # Run in background

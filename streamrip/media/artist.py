@@ -37,6 +37,9 @@ class Artist(Media):
 
     # Set to False by `rip url --no-confirm` for unattended runs.
     confirm_selection: ClassVar[bool] = True
+    # "type" groups albums, then EPs, then singles, each oldest first.
+    # "date" is a single chronological run. Set by `rip url --sort`.
+    sort_by: ClassVar[str] = "type"
 
     async def preprocess(self):
         pass
@@ -69,13 +72,33 @@ class Artist(Media):
         ):
             return True
 
+        # Sources return the discography in their own order, which is not
+        # useful for picking through 80-odd releases.
+        order = list(range(len(self.summaries)))
+        if self.sort_by == "type":
+            # Unknown ranks with albums, so a source that does not report the
+            # type (Qobuz) just sorts chronologically rather than pretending.
+            rank = {"album": 0, "": 0, "ep": 1, "single": 2}
+            order.sort(
+                key=lambda i: (
+                    rank.get(self.summaries[i].release_type, 0),
+                    self.summaries[i].date_released or "",
+                )
+            )
+        else:
+            order.sort(key=lambda i: self.summaries[i].date_released or "")
+
         # The artist is the same on every row here, so show what actually
-        # distinguishes releases: year, size and quality.
+        # distinguishes releases: year, size, quality and kind.
         entries = []
-        for i, s in enumerate(self.summaries, 1):
+        for n, i in enumerate(order, 1):
+            s = self.summaries[i]
             year = (s.date_released or "")[:4] or "----"
             quality = f"  {s.quality}" if s.quality else ""
-            entries.append(f"{i}. {year}  {s.name[:52]}  [{s.num_tracks} trk]{quality}")
+            kind = f"  ({s.release_type})" if s.release_type in ("ep", "single") else ""
+            entries.append(
+                f"{n}. {year}  {s.name[:48]}{kind}  [{s.num_tracks} trk]{quality}"
+            )
 
         chosen = menu.multi_select(
             entries,
@@ -83,14 +106,14 @@ class Artist(Media):
                 f"{self.name} - {len(self.summaries)} releases\n"
                 "SPACE - select, ENTER - download, ESC - exit"
             ),
-            previews=[s.preview() for s in self.summaries],
+            previews=[self.summaries[i].preview() for i in order],
         )
 
         if not chosen:
             menu.announce_nothing_chosen()
             return False
 
-        keep = {self.summaries[i].id for i in chosen}
+        keep = {self.summaries[order[i]].id for i in chosen}
         self.albums = [a for a in self.albums if str(a.id) in keep]
         console.print(f"[green]Downloading {len(self.albums)} release(s).\n")
         return True
