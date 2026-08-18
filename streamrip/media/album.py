@@ -26,6 +26,11 @@ class Album(Media):
     # folder where the tracks will be downloaded
     folder: str
     db: Database
+    # Tidal only reveals the sampling rate of a hi-res release in a track's
+    # playback manifest, which arrives after this folder has been named. The
+    # first track to report one records it here so postprocess can correct
+    # the metadata and the folder name.
+    observed_sampling_rate: float | None = None
 
     async def preprocess(self):
         progress.add_title(self.meta.album)
@@ -36,6 +41,10 @@ class Album(Media):
                 track = await pending.resolve()
                 if track is None:
                     return
+                if self.observed_sampling_rate is None:
+                    rate = getattr(track.downloadable, "sampling_rate", None)
+                    if rate:
+                        self.observed_sampling_rate = rate
                 await track.rip()
             except Exception as e:
                 logger.error(f"Error downloading track: {e}")
@@ -59,7 +68,49 @@ class Album(Media):
                 logger.error(f"Album track processing error: {result}")
 
     async def postprocess(self):
+        self._apply_observed_sampling_rate()
         progress.remove_title(self.meta.album)
+
+    def _apply_observed_sampling_rate(self):
+        """Correct a folder named before the real sampling rate was known.
+
+        Runs after every track has finished, so nothing is still writing into
+        the directory being renamed.
+        """
+        rate = self.observed_sampling_rate
+        if rate is None or self.meta.info.sampling_rate is not None:
+            return
+
+        # 48000/1000 gives 48.0, which would render as "48.0kHz" where Qobuz
+        # gives "48kHz". Keep whole numbers whole.
+        self.meta.info.sampling_rate = int(rate) if float(rate).is_integer() else rate
+
+        c = self.config.session
+        parent = os.path.dirname(self.folder)
+        new_name = clean_filepath(
+            self.meta.format_folder_path(c.filepaths.folder_format),
+            c.filepaths.restrict_characters,
+        )
+        new_folder = os.path.join(parent, new_name)
+        if new_folder == self.folder:
+            return
+
+        if os.path.exists(new_folder):
+            # Something is already there -- merging directories is not this
+            # function's job, so leave the name alone and say why.
+            logger.warning(
+                "Not renaming %s to %s: destination already exists",
+                self.folder,
+                new_folder,
+            )
+            return
+
+        try:
+            os.rename(self.folder, new_folder)
+            logger.debug("Renamed %s -> %s", self.folder, new_folder)
+            self.folder = new_folder
+        except OSError as e:
+            logger.warning("Could not rename %s: %s", self.folder, e)
 
 
 @dataclass(slots=True)
