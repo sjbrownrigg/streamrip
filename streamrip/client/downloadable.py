@@ -417,11 +417,14 @@ class TidalDASHDownloadable(TidalDownloadable):
         if self._size is not None:
             return self._size
 
-        urls = [self.init_url, *self.segment_urls]
-        # Bounded: firing one request per segment at once gets a large share
-        # of them refused, and a refusal must not be silently counted as zero
-        # -- that is what made the total come out at half the real size.
-        sem = asyncio.Semaphore(8)
+        # Sampling rather than asking about every segment. A track has 50-70
+        # of them, and HEADing each one turned a single request into dozens,
+        # which is a lot of traffic for a progress bar. Segments are uniform
+        # except the last, so a few are enough to get the total within about
+        # a percent.
+        sample = self.segment_urls[: min(3, len(self.segment_urls))]
+        urls = [self.init_url, *sample]
+        sem = asyncio.Semaphore(4)
 
         async def content_length(url: str) -> int | None:
             async with sem:
@@ -434,26 +437,22 @@ class TidalDASHDownloadable(TidalDownloadable):
 
         sizes = await asyncio.gather(*(content_length(u) for u in urls))
 
-        known = [s for s in sizes if s]
-        if not known:
-            # No usable answer: fall back to the init segment alone rather
-            # than claiming a total we cannot support.
+        init_size = sizes[0] or 0
+        seg_sizes = [s for s in sizes[1:] if s]
+        if not seg_sizes:
+            # Nothing usable: fall back to the init segment alone rather than
+            # claiming a total we cannot support.
             self._size = await super().size()
             return self._size
 
-        # Segments are near-uniform, so stand in for any that did not answer
-        # instead of dropping them and under-reporting the total.
-        average = sum(known) // len(known)
-        missing = len(sizes) - len(known)
-        if missing:
-            logger.debug(
-                "DASH size: %d/%d segments did not report a length, "
-                "estimating them at %d bytes each",
-                missing,
-                len(sizes),
-                average,
-            )
-        self._size = sum(known) + missing * average
+        average = sum(seg_sizes) // len(seg_sizes)
+        self._size = init_size + average * len(self.segment_urls)
+        logger.debug(
+            "DASH size: %d segments estimated from %d sampled, total %d bytes",
+            len(self.segment_urls),
+            len(seg_sizes),
+            self._size,
+        )
         return self._size
 
     async def _download(self, path: str, callback):

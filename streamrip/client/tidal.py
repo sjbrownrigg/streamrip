@@ -72,6 +72,9 @@ class TidalClient(Client):
         self.rate_limiter = self.get_rate_limiter(
             config.session.downloads.requests_per_minute,
         )
+        # track id -> whether the release has a hi-res master, from metadata
+        # we have already fetched. Saves asking the wrong client first.
+        self._hires_tags: dict[str, bool] = {}
 
     async def login(self):
         self.session = await self.get_session(
@@ -145,6 +148,14 @@ class TidalClient(Client):
             item["albums"] = album_resp["items"]
             item["albums"].extend(ep_resp["items"])
         elif media_type == "track":
+            # The response already says whether a hi-res master exists, and
+            # get_downloadable is called moments later. Remember it so that
+            # call can ask the right client first instead of asking the wrong
+            # one and retrying -- that retry was a second API request for
+            # every track without a hi-res master, which is most of them.
+            tags = (item.get("mediaMetadata") or {}).get("tags") or []
+            self._hires_tags[str(item_id)] = "HIRES_LOSSLESS" in tags
+
             try:
                 resp = await self._api_request(
                     f"tracks/{item_id!s}/lyrics", base="https://tidal.com/v1"
@@ -197,21 +208,33 @@ class TidalClient(Client):
             "playbackmode": "STREAM",
             "assetpresentation": "FULL",
         }
+        lossless_headers = {
+            "authorization": f"Bearer {self.config.lossless_access_token}"
+        }
+        use_lossless_client = (
+            getattr(self, "lossless_ok", False)
+            and self._hires_tags.get(str(track_id)) is False
+        )
+
         resp = await self._api_request(
-            f"tracks/{track_id}/playbackinfopostpaywall", params
+            f"tracks/{track_id}/playbackinfopostpaywall",
+            params,
+            headers=lossless_headers if use_lossless_client else None,
         )
         logger.debug(resp)
 
-        if self._is_lossy(resp) and getattr(self, "lossless_ok", False):
-            # The hi-res client returns AAC for releases with no hi-res master,
-            # even when LOSSLESS is requested. The other client serves those as
-            # FLAC, so ask it before settling for a lossy stream.
+        if (
+            self._is_lossy(resp)
+            and not use_lossless_client
+            and getattr(self, "lossless_ok", False)
+        ):
+            # Only reached when the metadata did not tell us in advance. The
+            # hi-res client returns AAC for releases with no hi-res master, so
+            # ask the other one before settling for a lossy stream.
             alt = await self._api_request(
                 f"tracks/{track_id}/playbackinfopostpaywall",
                 params,
-                headers={
-                    "authorization": f"Bearer {self.config.lossless_access_token}"
-                },
+                headers=lossless_headers,
             )
             if not self._is_lossy(alt):
                 logger.debug(
