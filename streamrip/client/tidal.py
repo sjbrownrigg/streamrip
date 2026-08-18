@@ -316,6 +316,7 @@ class TidalClient(Client):
             segment_urls=segment_urls,
             codec=codecs,
             encryption_key=None,
+            sampling_rate=(int(sample_rate) / 1000 if sample_rate else None),
         )
 
     async def get_video_file_url(self, video_id: str) -> str:

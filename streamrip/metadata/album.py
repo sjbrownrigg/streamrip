@@ -30,6 +30,28 @@ class AlbumInfo:
     booklets: list[dict] | None = None
 
 
+def _tidal_audio_specs(resp: dict, quality: int) -> tuple[str, int | None, float | None]:
+    """What a Tidal release will actually be downloaded as.
+
+    Returns (container, bit_depth, sampling_rate). `audioQuality` reads
+    LOSSLESS for everything, hi-res included, so it cannot say what the files
+    will be; mediaMetadata.tags can. Getting this right is what stops a folder
+    being labelled [MP4] while holding .flac files.
+    """
+    tags = (resp.get("mediaMetadata") or {}).get("tags") or []
+    if "HIRES_LOSSLESS" in tags:
+        # FLAC, 24-bit. The rate varies per release (48/96/192kHz) and lives
+        # only in the playback manifest, fetched per track long after this
+        # folder name is decided.
+        return "FLAC", 24, None
+    if "LOSSLESS" in tags:
+        return "FLAC", 16, 44.1
+    if quality >= 2:
+        # No tags to go on; fall back to what the requested quality implies.
+        return "FLAC", (24 if quality == 3 else 16), 44.1
+    return "M4A", None, None
+
+
 @dataclass(slots=True)
 class AlbumMetadata:
     info: AlbumInfo
@@ -347,21 +369,15 @@ class AlbumMetadata:
         }
 
         tidal_quality = resp.get("audioQuality", "LOW")
-        quality = quality_map[tidal_quality]
-        if quality >= 2:
-            sampling_rate = 44100
-            if quality == 3:
-                bit_depth = 24
-            else:
-                bit_depth = 16
-        else:
-            sampling_rate = None
-            bit_depth = None
+        # HI_RES_LOSSLESS is not in the map above; Tidal has not been seen to
+        # return it here, but a KeyError would drop the whole album.
+        quality = quality_map.get(tidal_quality, 2)
+        container, bit_depth, sampling_rate = _tidal_audio_specs(resp, quality)
 
         info = AlbumInfo(
             id=item_id,
             quality=quality,
-            container="MP4",
+            container=container,
             label=None,
             explicit=explicit,
             sampling_rate=sampling_rate,
@@ -431,21 +447,15 @@ class AlbumMetadata:
         }
 
         tidal_quality = resp.get("audioQuality", "LOW")
-        quality = quality_map[tidal_quality]
-        if quality >= 2:
-            sampling_rate = 44100
-            if quality == 3:
-                bit_depth = 24
-            else:
-                bit_depth = 16
-        else:
-            sampling_rate = None
-            bit_depth = None
+        # HI_RES_LOSSLESS is not in the map above; Tidal has not been seen to
+        # return it here, but a KeyError would drop the whole album.
+        quality = quality_map.get(tidal_quality, 2)
+        container, bit_depth, sampling_rate = _tidal_audio_specs(resp, quality)
 
         info = AlbumInfo(
             id=item_id,
             quality=quality,
-            container="MP4",
+            container=container,
             label=None,
             explicit=explicit,
             sampling_rate=sampling_rate,

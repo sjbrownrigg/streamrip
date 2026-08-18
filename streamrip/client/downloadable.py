@@ -388,12 +388,16 @@ class TidalDASHDownloadable(TidalDownloadable):
         segment_urls: list[str],
         codec: str,
         encryption_key: str | None = None,
+        sampling_rate: float | None = None,
     ):
         self.session = session
         self.source = "tidal"
         self.url = init_url
         self.init_url = init_url
         self.segment_urls = segment_urls
+        # kHz, from the manifest. The album response does not carry it, so
+        # this is the only place the real value is available.
+        self.sampling_rate = sampling_rate
         codec = codec.lower()
         if codec in ("flac", "mqa"):
             self.extension = "flac"
