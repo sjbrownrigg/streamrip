@@ -2,6 +2,7 @@ import asyncio
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import PurePath
 
 from .. import progress
 from ..client import Client
@@ -86,13 +87,33 @@ class Album(Media):
         self.meta.info.sampling_rate = int(rate) if float(rate).is_integer() else rate
 
         c = self.config.session
-        parent = os.path.dirname(self.folder)
         new_name = clean_filepath(
             self.meta.format_folder_path(c.filepaths.folder_format),
             c.filepaths.restrict_characters,
         )
-        new_folder = os.path.join(parent, new_name)
+
+        # folder_format may contain separators -- the default is
+        # "{albumartist}/{title} ...", so format_folder_path() returns a
+        # *relative path*, not a leaf name. Strip as many components off
+        # self.folder as the formatter contributes, or the artist directory
+        # gets repeated: .../ghostbells/ghostbells/Album.
+        base = self.folder
+        for _ in range(len(PurePath(new_name).parts)):
+            base = os.path.dirname(base)
+
+        new_folder = os.path.join(base, new_name)
         if new_folder == self.folder:
+            return
+
+        if not os.path.isdir(base):
+            # The reconstruction is wrong if this does not exist; renaming
+            # would fail with a confusing ENOENT naming the source rather than
+            # the real problem.
+            logger.warning(
+                "Not renaming %s: computed base %s does not exist",
+                self.folder,
+                base,
+            )
             return
 
         if os.path.exists(new_folder):

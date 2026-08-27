@@ -14,6 +14,55 @@ _artwork_tempdirs: set[str] = set()
 
 logger = logging.getLogger("streamrip")
 
+# Artwork requests are not rate limited the way API and track requests are, and
+# an artist resolve gathers *every* album at once (see Artist._resolve_then_
+# download) -- two image requests each. For a large discography that is well
+# over a hundred simultaneous connections to one image host, which times out
+# rather than downloading faster. Bound it here so every caller benefits.
+_MAX_CONCURRENT_ARTWORK = 8
+_ARTWORK_ATTEMPTS = 3
+
+_artwork_semaphores: dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
+
+
+def _artwork_semaphore() -> asyncio.Semaphore:
+    """One semaphore per running loop; a module-level one binds to the wrong loop."""
+    loop = asyncio.get_running_loop()
+    sem = _artwork_semaphores.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(_MAX_CONCURRENT_ARTWORK)
+        _artwork_semaphores[loop] = sem
+    return sem
+
+
+async def _fetch_artwork(session, url: str, path: str) -> None:
+    """Download one image, retrying the timeouts that come from overload.
+
+    A failure here used to mean an album silently ending up with no cover at
+    all, so it is worth a couple of retries before giving up.
+    """
+    last: Exception | None = None
+    for attempt in range(1, _ARTWORK_ATTEMPTS + 1):
+        try:
+            async with _artwork_semaphore():
+                await BasicDownloadable(session, url, "jpg").download(
+                    path, lambda _: None
+                )
+            return
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            last = e
+            if attempt < _ARTWORK_ATTEMPTS:
+                await asyncio.sleep(2 ** (attempt - 1))
+                logger.debug(
+                    "Artwork attempt %d/%d failed for %s: %s",
+                    attempt,
+                    _ARTWORK_ATTEMPTS,
+                    url,
+                    e,
+                )
+    assert last is not None
+    raise last
+
 
 def remove_artwork_tempdirs():
     logger.debug("Removing dirs %s", _artwork_tempdirs)
@@ -70,12 +119,7 @@ async def download_artwork(
     if saved_cover_path is None and save_artwork:
         saved_cover_path = os.path.join(folder, "cover.jpg")
         assert l_url is not None
-        downloadables.append(
-            BasicDownloadable(session, l_url, "jpg").download(
-                saved_cover_path,
-                lambda _: None,
-            ),
-        )
+        downloadables.append(_fetch_artwork(session, l_url, saved_cover_path))
 
     _, embed_url, embed_cover_path = covers.get_size(config.embed_size)
     if embed_cover_path is None and embed:
@@ -84,12 +128,7 @@ async def download_artwork(
         os.makedirs(embed_dir, exist_ok=True)
         _artwork_tempdirs.add(embed_dir)
         embed_cover_path = os.path.join(embed_dir, f"cover{hash(embed_url)}.jpg")
-        downloadables.append(
-            BasicDownloadable(session, embed_url, "jpg").download(
-                embed_cover_path,
-                lambda _: None,
-            ),
-        )
+        downloadables.append(_fetch_artwork(session, embed_url, embed_cover_path))
 
     if len(downloadables) == 0:
         return embed_cover_path, saved_cover_path
@@ -97,7 +136,14 @@ async def download_artwork(
     try:
         await asyncio.gather(*downloadables)
     except Exception as e:
-        logger.error(f"Error downloading artwork: {e}")
+        # Say which album lost its cover -- the URL alone does not identify it,
+        # and the album still downloads, so this is easy to miss entirely.
+        logger.error(
+            "No cover art for %s after %d attempts: %s",
+            os.path.basename(folder) or folder,
+            _ARTWORK_ATTEMPTS,
+            e,
+        )
         return None, None
 
     # Update `covers` to reflect the current download state
