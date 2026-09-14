@@ -473,8 +473,13 @@ class TidalDASHDownloadable(TidalDownloadable):
 
         # Remux the MP4 container to FLAC. "-c copy" is a stream copy, so the
         # audio is bit-identical -- only the container changes.
+        # stdin=DEVNULL, as for the other ffmpeg calls: ffmpeg inherits the
+        # terminal otherwise, and several running at once (one per track)
+        # race on saving and restoring its mode -- which can leave the shell
+        # with echo off after streamrip exits.
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-i", tmp_path, "-c", "copy", "-y", path,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
