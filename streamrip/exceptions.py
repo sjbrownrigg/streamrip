@@ -85,3 +85,10 @@ class TrackDownloadFailedError(Exception):
     Signals to Media.rip() that postprocess (tagging, marking downloaded)
     must not run for this track.
     """
+
+
+class APIError(Exception):
+    """A streaming service answered a request with an error.
+
+    The message carries the service's own explanation where it gave one.
+    """
