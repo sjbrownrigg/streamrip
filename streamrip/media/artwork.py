@@ -70,7 +70,26 @@ def remove_artwork_tempdirs():
         try:
             shutil.rmtree(path)
         except FileNotFoundError:
-            pass
+            # A recorded temp dir that has vanished usually means its folder
+            # was moved, leaving the real one stranded somewhere else -- say
+            # so rather than passing silently, which is how that went unseen.
+            logger.warning("Artwork temp dir %s was not found for cleanup", path)
+    _artwork_tempdirs.clear()
+
+
+def relocate_artwork_tempdirs(old_root: str, new_root: str) -> None:
+    """Point cleanup at temp dirs whose album folder has since been renamed.
+
+    The __artwork path is recorded when the cover is downloaded, and the album
+    folder can be renamed afterwards (Album._apply_observed_sampling_rate).
+    Without this, cleanup tries the old path and __artwork is left behind in
+    the renamed folder.
+    """
+    prefix = old_root.rstrip(os.sep) + os.sep
+    for path in list(_artwork_tempdirs):
+        if path.startswith(prefix):
+            _artwork_tempdirs.discard(path)
+            _artwork_tempdirs.add(os.path.join(new_root, path[len(prefix):]))
 
 
 async def download_artwork(

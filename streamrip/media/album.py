@@ -12,7 +12,7 @@ from ..exceptions import NonStreamableError
 from ..filepath_utils import clean_filepath
 from ..metadata import AlbumMetadata
 from ..metadata.util import get_album_track_ids
-from .artwork import download_artwork
+from .artwork import download_artwork, relocate_artwork_tempdirs
 from .media import Media, Pending
 from .track import PendingTrack
 
@@ -129,6 +129,7 @@ class Album(Media):
         try:
             os.rename(self.folder, new_folder)
             logger.debug("Renamed %s -> %s", self.folder, new_folder)
+            relocate_artwork_tempdirs(self.folder, new_folder)
             self.folder = new_folder
         except OSError as e:
             logger.warning("Could not rename %s: %s", self.folder, e)
