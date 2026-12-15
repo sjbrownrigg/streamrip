@@ -501,8 +501,32 @@ async def _albums_for(main, failed_items):
     return targets, unresolved
 
 
+def _select_by_source(failed_items, sources):
+    """Split the failed items into (selected, left_alone) by service.
+
+    With no sources given everything is selected. Names are compared
+    case-insensitively.
+    """
+    if not sources:
+        return list(failed_items), []
+    wanted = {name.lower() for name in sources}
+    selected = [item for item in failed_items if item[0].lower() in wanted]
+    left = [item for item in failed_items if item[0].lower() not in wanted]
+    return selected, left
+
+
 @rip.command()
 @click.option("-y", "--yes", help="Don't ask for confirmation.", is_flag=True)
+@click.option(
+    "-s",
+    "--source",
+    "sources",
+    type=click.Choice(["qobuz", "tidal", "deezer", "soundcloud"], case_sensitive=False),
+    multiple=True,
+    help="Only retry failed downloads from this service; the others stay "
+    "logged untouched. Repeat for several. Useful when an account is closed "
+    "and its failures can no longer succeed.",
+)
 @click.option(
     "--flat",
     help="Put repaired tracks straight in the download folder instead of "
@@ -511,7 +535,7 @@ async def _albums_for(main, failed_items):
 )
 @click.pass_context
 @coro
-async def repair(ctx, yes, flat):
+async def repair(ctx, yes, sources, flat):
     """Retry downloads that previously failed.
 
     Reads the failed downloads database, retries each item, and clears it
@@ -521,6 +545,10 @@ async def repair(ctx, yes, flat):
     Failed tracks are retried individually, but are placed in their album's
     folder so they rejoin the album they were originally missing from. Pass
     --flat to put them in the download folder instead.
+
+    Pass --source (-s) to retry only one service's failures, for example
+    "rip repair --source tidal"; failures from other services are left in
+    the failed database.
     """
     if ctx.obj["config"] is None:
         return
@@ -535,15 +563,28 @@ async def repair(ctx, yes, flat):
             cfg.session.filepaths.add_singles_to_folder = True
         failed_db = db.Failed(cfg.session.database.failed_downloads_path)
         downloads_db = db.Downloads(cfg.session.database.downloads_path)
-        failed_items = failed_db.all()
+        failed_items, left_alone = _select_by_source(failed_db.all(), sources)
 
         if not failed_items:
-            console.print("[green]No failed downloads to repair!")
+            if left_alone:
+                console.print(
+                    f"[green]No failed downloads from {', '.join(sources)} to "
+                    f"repair![/green] ({len(left_alone)} from other services "
+                    "left alone.)"
+                )
+            else:
+                console.print("[green]No failed downloads to repair!")
             return
 
         console.print(
-            f"Found [yellow]{len(failed_items)}[/yellow] failed download(s)."
+            f"Found [yellow]{len(failed_items)}[/yellow] failed download(s)"
+            + (f" from {', '.join(sources)}" if sources else "")
+            + "."
         )
+        if left_alone:
+            console.print(
+                f"{len(left_alone)} from other services will be left alone."
+            )
         if not yes and not Confirm.ask("Retry them now?"):
             console.print("[green]Repair aborted")
             return
